@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300">
+  <rect width="1200" height="300" fill="#1a1d1a"/>
+  <text x="60" y="140" font-family="serif" font-size="48" fill="#eeeee6">Angular Trace Intersection</text>
+  <text x="60" y="190" font-family="sans-serif" font-size="18" fill="#b7c4b6">Forward and backward residual angles meeting at load-bearing weight positions</text>
+  <line x1="60" y1="220" x2="400" y2="220" stroke="#b7c4b6" stroke-width="1"/>
+  <text x="60" y="250" font-family="sans-serif" font-size="14" fill="#8a9389">Companion to Aperture and Pallium · Open · 2026-12-06</text>
+</svg>
