@@ -1,11 +1,13 @@
 # Pre-registered Protocol — First Capture
 
 **Angular Trace Intersection**  
-Version: 0.1  
+Version: 0.2  
 Status: FROZEN for first run  
 Evidence label: Open (protocol only; not yet executed)
 
 This document freezes the constraints for the first intersection capture. It is written before any data are collected. Deviations require a new version and a new prereg.
+
+Version 0.2 adds an independent angle-sensitivity ranking. Both rankings are computed from the same residuals. Agreement between them is reported. Disagreement is data. Thresholds for the intersection path are unchanged.
 
 ## 1. Scope
 
@@ -29,7 +31,16 @@ The backward step remains a search. The following constraints are applied to red
 - **Directional agreement**: require agreement in both angle and magnitude (not angle alone). Magnitude is the Euclidean norm of the residual update.
 - **No post-hoc relaxation**: thresholds are fixed before capture. If zero intersections survive, the run reports that result. Thresholds are not lowered after seeing the data.
 
-## 4. Intersection and ranking
+## 4. Angle-sensitivity ranking (independent)
+
+Computed from the same residuals. No backward search required.
+
+- At each layer, compute the finite-difference sensitivity of the forward angle to a small perturbation of the residual update direction.
+- Rank layers by sensitivity magnitude.
+- Discard the bottom quartile.
+- This ranking does not depend on the quality of the backward approximation.
+
+## 5. Intersection and ranking
 
 - An intersection node is recorded only when both forward and backward traces agree under the constraints above.
 - Rank surviving nodes by joint confidence:  
@@ -37,26 +48,33 @@ The backward step remains a search. The following constraints are applied to red
 - Discard the bottom quartile of the ranked list before any edit test.
 - Report density (nodes per layer) and recurrence against the baseline (same prompts, no intervention).
 
-## 5. Edit test (held-out)
+## 6. Agreement report
 
-- On a held-out subset of the same prompt class, edit only the top-ranked surviving nodes.
+- Report the set of (prompt, layer) pairs that appear in both the top intersection ranking and the top sensitivity ranking.
+- Agreement is a stronger candidate set for the first edit test.
+- Disagreement is reported as data about where the backward approximation is weak. It does not invalidate either ranking.
+
+## 7. Edit test (held-out)
+
+- On a held-out subset of the same prompt class, edit only the top-ranked surviving nodes (preferring agreement nodes when available).
 - Compare next-token change against:
   - ablation of the same positions, and
   - random position selection of equal count.
 - Primary metric: whether top-ranked intersections predict token change better than both controls, scored by two independent scorers.
 - No claim is made if the comparison is null or reversed.
 
-## 6. What is reported regardless of outcome
+## 8. What is reported regardless of outcome
 
 - Density of intersections after rejection.
 - Recurrence rate of surviving nodes across the prompt set.
 - Rank correlation (or lack thereof) with edit success.
+- Agreement count between the two rankings.
 - Explicit statement of whether the graph was sparse-and-stable or dense-and-uninformative.
 
-## 7. HOLD
+## 9. HOLD
 
 This protocol does not lift the HOLD. The HOLD lifts only if the primary success criterion in PAPER.md is met on the data collected under this protocol. Until then, all quantitative statements remain Open.
 
 ---
 
-*Frozen 2026-12-07. Companion to PAPER.md. Additive to Aperture and Pallium.*
+*Version 0.1 frozen 2026-12-07. Version 0.2 (sensitivity ranking) frozen 2026-12-07. Companion to PAPER.md. Additive to Aperture and Pallium.*
