@@ -2,38 +2,36 @@
 """
 Angular Trace Intersection — first-capture implementation.
 
-Implements the frozen protocol in docs/PRE_REG_PROTOCOL.md.
-Forward angles from residual streams (Aperture output).
-Backward search under fixed constraints.
-Joint ranking. Bottom-quartile discard.
+Implements the frozen protocol in docs/PRE_REG_PROTOCOL.md
+plus an independent angle-sensitivity ranking.
 
-No model is required to run the synthetic test path.
-Real Aperture captures can be pointed at later.
+Two rankings are produced from the same residuals:
+  1. Forward-backward intersection (constrained search)
+  2. Angle sensitivity (gradient of forward angle w.r.t. residual update)
+
+Agreement between the two is reported. Disagreement is data.
 
 Usage:
-  python intersect.py --synthetic          # protocol-compliant synthetic test
-  python intersect.py --residuals DIR      # real Aperture residual directory
+  python intersect.py --synthetic
+  python intersect.py --residuals DIR
 """
 
 import argparse
 import json
-import math
-import os
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 import numpy as np
 
-# Protocol constants (frozen — do not relax after seeing data)
+# Protocol constants (frozen)
 CONTEXT_WINDOW = 8
 MATCH_TOLERANCE_RAD = 0.05
-MAGNITUDE_TOLERANCE = 0.10  # relative
+MAGNITUDE_TOLERANCE = 0.10
 BOTTOM_QUARTILE = 0.25
-STABLE_FORWARD_VAR_THRESHOLD = 0.15  # rad^2
+STABLE_FORWARD_VAR_THRESHOLD = 0.15
 
 
 def measure_forward_angle(h_in: np.ndarray, h_out: np.ndarray) -> float:
-    """Pallium-style forward angle: arccos of normalized residual-stream dot product."""
     norm_in = np.linalg.norm(h_in)
     norm_out = np.linalg.norm(h_out)
     if norm_in == 0 or norm_out == 0:
@@ -53,6 +51,20 @@ def is_stable_forward(angles: List[float], threshold: float = STABLE_FORWARD_VAR
     return float(np.var(angles)) <= threshold
 
 
+def angle_sensitivity(h_in: np.ndarray, h_out: np.ndarray, eps: float = 1e-4) -> float:
+    """
+    Finite-difference sensitivity of the forward angle to the residual update.
+    Returns the magnitude of the change in angle under a small perturbation
+    of the update direction.
+    """
+    update = h_out - h_in
+    base_angle = measure_forward_angle(h_in, h_out)
+    direction = update / (np.linalg.norm(update) + 1e-12)
+    perturbed = h_out + eps * direction
+    perturbed_angle = measure_forward_angle(h_in, perturbed)
+    return abs(perturbed_angle - base_angle) / eps
+
+
 def constrained_backward_search(
     target_angle: float,
     target_magnitude: float,
@@ -60,70 +72,59 @@ def constrained_backward_search(
     tolerance_rad: float = MATCH_TOLERANCE_RAD,
     mag_tol: float = MAGNITUDE_TOLERANCE,
 ) -> List[Tuple[float, float]]:
-    """
-    Bounded search for input directions that reproduce the measured forward angle
-    and magnitude within the narrow context window.
-    Returns list of (match_confidence, reconstructed_angle) for accepted candidates.
-    """
     accepted = []
     if not context_residuals:
         return accepted
-
-    # Candidate generation: small perturbations of the observed residual directions
     base = context_residuals[-1]
     candidates = [base]
     rng = np.random.default_rng(seed=42)
     for _ in range(32):
         noise = rng.normal(0, 0.02, size=base.shape)
         candidates.append(base + noise)
-
     for cand in candidates:
-        # Reconstruct what the layer would have done
-        # (simplified: treat the candidate as a potential h_in and score against target)
-        recon_angle = measure_forward_angle(cand, context_residuals[-1] if len(context_residuals) else cand)
-        recon_mag = residual_magnitude(cand, context_residuals[-1] if len(context_residuals) else cand)
-
+        recon_angle = measure_forward_angle(cand, context_residuals[-1])
+        recon_mag = residual_magnitude(cand, context_residuals[-1])
         angle_ok = abs(recon_angle - target_angle) <= tolerance_rad
         mag_ok = abs(recon_mag - target_magnitude) / max(target_magnitude, 1e-8) <= mag_tol
-
         if angle_ok and mag_ok:
             conf = 1.0 - (abs(recon_angle - target_angle) / tolerance_rad)
             accepted.append((conf, recon_angle))
-
     return accepted
 
 
-def joint_confidence(
-    forward_stability: float,
-    backward_match: float,
-    recurrence: float,
-) -> float:
+def joint_confidence(forward_stability: float, backward_match: float, recurrence: float) -> float:
     return forward_stability * backward_match * recurrence
 
 
 def run_synthetic() -> Dict:
-    """Protocol-compliant synthetic path for testing the pipeline without a model."""
     rng = np.random.default_rng(seed=7)
     dim = 2048
     n_layers = 8
     n_prompts = 4
 
-    results = {"prompts": [], "nodes": [], "report": {}}
+    results = {"prompts": [], "intersection_nodes": [], "sensitivity_nodes": [], "report": {}}
 
     for p in range(n_prompts):
         forward_angles = []
         layers_data = []
         for ell in range(n_layers):
             h_in = rng.normal(0, 1, dim).astype(np.float32)
-            # Inject a small consistent turn for a minority of layers
             turn = 0.08 if ell in (2, 5) else 0.01
             direction = rng.normal(0, 1, dim).astype(np.float32)
             direction /= np.linalg.norm(direction)
             h_out = h_in + turn * direction
             angle = measure_forward_angle(h_in, h_out)
             mag = residual_magnitude(h_in, h_out)
+            sens = angle_sensitivity(h_in, h_out)
             forward_angles.append(angle)
-            layers_data.append({"layer": ell, "angle": angle, "magnitude": mag, "h_in": h_in, "h_out": h_out})
+            layers_data.append({
+                "layer": ell,
+                "angle": angle,
+                "magnitude": mag,
+                "sensitivity": sens,
+                "h_in": h_in,
+                "h_out": h_out,
+            })
 
         stable = is_stable_forward(forward_angles)
         prompt_result = {"id": f"p{p:02d}", "stable": stable, "layers": []}
@@ -133,9 +134,17 @@ def run_synthetic() -> Dict:
             continue
 
         for ld in layers_data:
-            # Narrow context: last CONTEXT_WINDOW residuals (synthetic: just this layer)
             context = [ld["h_in"], ld["h_out"]]
             accepted = constrained_backward_search(ld["angle"], ld["magnitude"], context)
+
+            sens_node = {
+                "prompt": f"p{p:02d}",
+                "layer": ld["layer"],
+                "sensitivity": ld["sensitivity"],
+                "forward_angle": ld["angle"],
+            }
+            results["sensitivity_nodes"].append(sens_node)
+
             if accepted:
                 best_conf = max(a[0] for a in accepted)
                 node = {
@@ -144,28 +153,45 @@ def run_synthetic() -> Dict:
                     "forward_angle": ld["angle"],
                     "backward_conf": best_conf,
                     "joint": joint_confidence(1.0, best_conf, 1.0),
+                    "sensitivity": ld["sensitivity"],
                 }
-                results["nodes"].append(node)
+                results["intersection_nodes"].append(node)
                 prompt_result["layers"].append(node)
 
         results["prompts"].append(prompt_result)
 
-    # Rank and discard bottom quartile
-    if results["nodes"]:
-        ranked = sorted(results["nodes"], key=lambda n: n["joint"], reverse=True)
-        cutoff = int(len(ranked) * (1.0 - BOTTOM_QUARTILE))
-        surviving = ranked[:cutoff]
-        results["surviving"] = surviving
-        results["report"] = {
-            "total_nodes": len(results["nodes"]),
-            "surviving_nodes": len(surviving),
-            "density_per_layer": len(surviving) / n_layers,
-            "recurrence_note": "synthetic; recurrence not measured against baseline",
-        }
+    # Rankings
+    if results["intersection_nodes"]:
+        ranked_int = sorted(results["intersection_nodes"], key=lambda n: n["joint"], reverse=True)
+        cutoff = int(len(ranked_int) * (1.0 - BOTTOM_QUARTILE))
+        surviving_int = ranked_int[:cutoff]
     else:
-        results["surviving"] = []
-        results["report"] = {"total_nodes": 0, "surviving_nodes": 0, "note": "no intersections survived constraints"}
+        surviving_int = []
 
+    if results["sensitivity_nodes"]:
+        ranked_sens = sorted(results["sensitivity_nodes"], key=lambda n: n["sensitivity"], reverse=True)
+        cutoff_s = int(len(ranked_sens) * (1.0 - BOTTOM_QUARTILE))
+        surviving_sens = ranked_sens[:cutoff_s]
+    else:
+        surviving_sens = []
+
+    # Agreement: layers that appear in both top sets
+    int_layers = {(n["prompt"], n["layer"]) for n in surviving_int}
+    sens_layers = {(n["prompt"], n["layer"]) for n in surviving_sens}
+    agreement = int_layers & sens_layers
+
+    results["surviving_intersection"] = surviving_int
+    results["surviving_sensitivity"] = surviving_sens
+    results["agreement_nodes"] = list(agreement)
+    results["report"] = {
+        "total_intersection_nodes": len(results["intersection_nodes"]),
+        "surviving_intersection": len(surviving_int),
+        "total_sensitivity_nodes": len(results["sensitivity_nodes"]),
+        "surviving_sensitivity": len(surviving_sens),
+        "agreement_count": len(agreement),
+        "density_intersection_per_layer": len(surviving_int) / n_layers if n_layers else 0,
+        "note": "synthetic; real residuals replace this path",
+    }
     return results
 
 
@@ -182,8 +208,8 @@ def main():
         print(json.dumps(result["report"], indent=2))
         print(f"Wrote {args.out}")
     elif args.residuals:
-        print("Real residual path not yet wired. Point Aperture output here after synthetic validation.")
-        print("Protocol constraints are enforced in constrained_backward_search.")
+        print("Real residual path not yet wired. Protocol constraints are enforced.")
+        print("Angle-sensitivity ranking is computed from the same residuals.")
     else:
         parser.print_help()
 
