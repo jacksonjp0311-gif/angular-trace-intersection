@@ -12,7 +12,8 @@ Companion instruments: [Aperture](https://github.com/jacksonjp0311-gif/aperture)
 ## Reading order
 
 1. [PAPER.md](PAPER.md) — the method, definitions, protocol, and HOLD gate.
-2. This README.
+2. [docs/PRE_REG_PROTOCOL.md](docs/PRE_REG_PROTOCOL.md) — frozen constraints for the first capture (narrow window, raised thresholds, joint ranking).
+3. This README.
 
 ## Core claim (Open)
 
@@ -29,8 +30,9 @@ Falsified if the intersection graph is dense and uninformative, or if positions 
 
 ## HOLD Gate
 
-> Method only. Forward and backward traces not yet intersected. All quantitative statements are Open.
+> Method only. Forward and backward traces not yet intersected. All quantitative statements are Open.  
+> First-capture constraints are frozen in [docs/PRE_REG_PROTOCOL.md](docs/PRE_REG_PROTOCOL.md).
 
 ---
 
-*Initialized 2026-12-06. Companion to Aperture and Pallium.*
+*Initialized 2026-12-06. Protocol frozen 2026-12-07. Companion to Aperture and Pallium.*
